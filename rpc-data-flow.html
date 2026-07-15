@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spark-RPC 数据流图</title>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            line-height: 1.6;
+            color: #333;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            padding: 30px;
+            margin-bottom: 30px;
+        }
+        h1 {
+            color: #2c3e50;
+            border-bottom: 2px solid #3498db;
+            padding-bottom: 10px;
+        }
+        h2 {
+            color: #34495e;
+            margin-top: 30px;
+        }
+        .mermaid {
+            text-align: center;
+            margin: 30px 0;
+        }
+        .explanation {
+            background-color: #f8f9fa;
+            border-left: 4px solid #3498db;
+            padding: 15px;
+            margin: 20px 0;
+            border-radius: 0 4px 4px 0;
+        }
+        .code-block {
+            background-color: #2d3748;
+            color: #e2e8f0;
+            padding: 15px;
+            border-radius: 4px;
+            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+            overflow-x: auto;
+            margin: 15px 0;
+        }
+        .step {
+            display: flex;
+            margin: 10px 0;
+            padding: 10px;
+            background-color: #f8f9fa;
+            border-radius: 4px;
+        }
+        .step-number {
+            background-color: #3498db;
+            color: white;
+            width: 25px;
+            height: 25px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-right: 15px;
+            flex-shrink: 0;
+            font-weight: bold;
+        }
+        .step-content {
+            flex: 1;
+        }
+        .step-title {
+            font-weight: bold;
+            color: #2c3e50;
+        }
+        .note {
+            background-color: #fff3cd;
+            border: 1px solid #ffeaa7;
+            padding: 10px;
+            border-radius: 4px;
+            margin: 15px 0;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+        }
+        th, td {
+            border: 1px solid #ddd;
+            padding: 12px;
+            text-align: left;
+        }
+        th {
+            background-color: #3498db;
+            color: white;
+        }
+        tr:nth-child(even) {
+            background-color: #f2f2f2;
+        }
+        .footer {
+            text-align: center;
+            margin-top: 30px;
+            color: #7f8c8d;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Spark-RPC 数据流图</h1>
+        <p>本文档详细描述了 Spark-RPC 框架中从客户端发起调用请求到接收回复的完整数据流。</p>
+        
+        <h2>1. 整体架构概览</h2>
+        <div class="mermaid">
+graph TB
+    subgraph "客户端"
+        A[应用程序代码] --> B[入口点]
+        B --> C[序列化]
+        C --> D[编码/压缩/加密]
+        D --> E[TCP发送]
+    end
+    
+    subgraph "网络传输"
+        E --> F[TCP连接]
+        F --> G[服务器接收]
+    end
+    
+    subgraph "服务端"
+        G --> H[解码/解压/解密]
+        H --> I[分派处理]
+        I --> J[工作线程池]
+        J --> K[执行处理器]
+        K --> L[构建响应]
+        L --> M[编码响应]
+        M --> N[TCP发送回客户端]
+    end
+    
+    subgraph "客户端接收"
+        N --> O[接收响应]
+        O --> P[解码响应]
+        P --> Q[唤醒等待线程]
+        Q --> R[反序列化]
+        R --> S[返回应用程序代码]
+    end
+    
+    style A fill:#e1f5fe
+    style S fill:#e1f5fe
+    style F fill:#fff9c4
+    style J fill:#f3e5f5
+        </div>
+        
+        <div class="explanation">
+            <p><strong>图例说明：</strong></p>
+            <ul>
+                <li><strong>蓝色</strong>：应用程序代码的入口和出口</li>
+                <li><strong>黄色</strong>：网络传输层</li>
+                <li><strong>紫色</strong>：服务端工作线程池</li>
+            </ul>
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>2. 客户端调用流程</h2>
+        
+        <div class="step">
+            <div class="step-number">1</div>
+            <div class="step-content">
+                <div class="step-title">应用程序发起调用</div>
+                <p>应用程序通过以下任一方式发起RPC调用：</p>
+                <ul>
+                    <li><strong>RpcChannel::CallMethod()</strong> - Protobuf存根接口适配器</li>
+                    <li><strong>RpcClient::CallTyped&lt;Req, Resp&gt;()</strong> - 类型化模板方法</li>
+                    <li><strong>RpcClient::CallMessage()</strong> - Protobuf消息便捷方法</li>
+                    <li><strong>RpcClient::Call()</strong> - 原始请求/响应方法</li>
+                </ul>
+                <div class="code-block">
+// 示例：使用类型化模板调用
+auto result = client.CallTyped&lt;EchoRequest, EchoResponse&gt;(
+    "EchoService", "Echo", request, timeout_ms
+);
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">2</div>
+            <div class="step-content">
+                <div class="step-title">等待连接建立</div>
+                <p>客户端通过 <code>WaitConnected(timeout_ms)</code> 方法等待TCP连接建立。该方法使用条件变量阻塞当前线程，直到连接就绪或超时。</p>
+                <div class="code-block">
+// rpc_client.cpp:92-93
+if (!WaitConnected(timeout_ms)) {
+    return RpcCallResult{false, RpcResponse{}, "connection not ready"};
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">3</div>
+            <div class="step-content">
+                <div class="step-title">生成请求ID</div>
+                <p>使用原子操作生成唯一的请求ID，用于匹配请求和响应：</p>
+                <div class="code-block">
+// rpc_client.cpp:99
+uint64_t request_id = next_id_.fetch_add(1);
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">4</div>
+            <div class="step-content">
+                <div class="step-title">编码请求帧</div>
+                <p>调用 <code>EncodeRequest()</code> 将请求编码为二进制帧，包括序列化、压缩、加密和校验和计算。</p>
+                <div class="code-block">
+// codec.cpp:323-356
+EncodeRequest(request, options_, frame, &error);
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">5</div>
+            <div class="step-content">
+                <div class="step-title">注册待处理调用</div>
+                <p>在发送前，将 <code>PendingCall</code> 注册到 <code>pending_</code> 映射中，用于后续响应匹配：</p>
+                <div class="code-block">
+// rpc_client.cpp:106-109
+pending_[request_id] = PendingCall{
+    RpcResponse{}, false, std::error_code{}, ""
+};
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">6</div>
+            <div class="step-content">
+                <div class="step-title">发送帧到网络</div>
+                <p>通过 muduo 的 <code>TcpConnection::send()</code> 将二进制帧发送到网络：</p>
+                <div class="code-block">
+// rpc_client.cpp:111
+conn_->send(frame);
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">7</div>
+            <div class="step-content">
+                <div class="step-title">阻塞等待响应</div>
+                <p>调用 <code>WaitFor()</code> 方法阻塞当前线程，等待IO线程收到响应并通知：</p>
+                <div class="code-block">
+// rpc_client.cpp:114-127
+RpcCallResult result;
+if (!WaitFor(request_id, timeout_ms, result)) {
+    // 超时处理
+    pending_.erase(request_id);
+    return RpcCallResult{false, RpcResponse{}, "rpc call timeout"};
+}
+return result;
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>3. 消息编码/解码流程</h2>
+        
+        <h3>3.1 帧格式（FrameHeader - 28字节）</h3>
+        <div class="mermaid">
+graph LR
+    subgraph "帧结构"
+        A[魔数 0x5250<br/>2字节] --> B[版本<br/>1字节]
+        B --> C[标志<br/>1字节]
+        C --> D[消息类型<br/>1字节]
+        D --> E[序列化类型<br/>1字节]
+        E --> F[压缩类型<br/>1字节]
+        F --> G[加密类型<br/>1字节]
+        G --> H[请求ID<br/>8字节]
+        H --> I[消息体长度<br/>4字节]
+        I --> J[CRC32校验和<br/>4字节]
+        J --> K[保留字段<br/>4字节]
+    end
+    
+    style A fill:#ffcccc
+    style H fill:#ccffcc
+    style I fill:#ffffcc
+    style J fill:#ccffff
+        </div>
+        
+        <div class="explanation">
+            <p><strong>字段说明：</strong></p>
+            <ul>
+                <li><strong>魔数 (0x5250)</strong>: 标识协议为 'RP' (Spark-RPC)</li>
+                <li><strong>消息类型</strong>: 0=请求, 1=响应, 2=心跳</li>
+                <li><strong>序列化类型</strong>: 0=Protobuf, 1=JSON</li>
+                <li><strong>压缩类型</strong>: 0=无, 1=Zlib, 2=Zstd</li>
+                <li><strong>加密类型</strong>: 0=无, 1=AES-GCM</li>
+                <li><strong>请求ID</strong>: 用于匹配请求和响应</li>
+                <li><strong>CRC32校验和</strong>: 验证消息体完整性</li>
+            </ul>
+        </div>
+        
+        <h3>3.2 编码管道</h3>
+        <div class="mermaid">
+graph TB
+    A[原始字段] --> B[打包到消息体]
+    B --> C{是否需要压缩?}
+    C -->|是| D[压缩消息体]
+    C -->|否| E[跳过压缩]
+    D --> F{是否需要加密?}
+    E --> F
+    F -->|是| G[AES-GCM加密]
+    F -->|否| H[跳过加密]
+    G --> I[计算CRC32校验和]
+    H --> I
+    I --> J[生成28字节帧头]
+    J --> K[组合帧头+消息体]
+    
+    style A fill:#e1f5fe
+    style K fill:#e8f5e8
+        </div>
+        
+        <div class="explanation">
+            <p><strong>编码流程：</strong></p>
+            <ol>
+                <li>将服务名、方法名、路由键、超时时间和负载打包到消息体</li>
+                <li>如果负载大小超过阈值（默认1024字节），进行压缩</li>
+                <li>如果启用了加密，使用AES-GCM加密消息体</li>
+                <li>计算消息体的CRC32校验和</li>
+                <li>生成28字节的帧头，包含所有元数据</li>
+                <li>组合帧头和消息体形成完整的二进制帧</li>
+            </ol>
+        </div>
+        
+        <h3>3.3 解码管道</h3>
+        <div class="mermaid">
+graph TB
+    A[接收二进制帧] --> B[解析28字节帧头]
+    B --> C{验证魔数?}
+    C -->|失败| D[返回错误: 魔数不匹配]
+    C -->|成功| E{验证帧长度?}
+    E -->|失败| F[返回错误: 帧长度不足]
+    E -->|成功| G[提取消息体]
+    G --> H[验证CRC32校验和]
+    H -->|失败| I[返回错误: 校验和不匹配]
+    H -->|成功| J{是否需要解密?}
+    J -->|是| K[AES-GCM解密]
+    J -->|否| L[跳过解密]
+    K --> M{是否需要解压?}
+    L --> M
+    M -->|是| N[解压消息体]
+    M -->|否| O[跳过解压]
+    N --> P[解析消息体字段]
+    O --> P
+    
+    style A fill:#e1f5fe
+    style P fill:#e8f5e8
+    style D fill:#ffebee
+    style F fill:#ffebee
+    style I fill:#ffebee
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>4. 服务端处理流程</h2>
+        
+        <div class="step">
+            <div class="step-number">1</div>
+            <div class="step-content">
+                <div class="step-title">接收网络数据</div>
+                <p>服务器通过 muduo 的 <code>TcpServer</code> 接收TCP数据，并在 <code>OnMessage()</code> 回调中处理：</p>
+                <div class="code-block">
+// rpc_server.cpp:76-113
+void RpcServer::OnMessage(
+    const muduo::TcpConnectionPtr& conn,
+    muduo::Buffer* buf,
+    muduo::Timestamp)
+{
+    // 帧提取循环
+    while (buf->readableBytes() >= FrameHeader::kEncodedSize) {
+        // ... 提取完整帧
+    }
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">2</div>
+            <div class="step-content">
+                <div class="step-title">帧提取和解码</div>
+                <p>从TCP缓冲区提取完整帧并解码：</p>
+                <ul>
+                    <li>检查缓冲区是否有足够的数据（至少28字节帧头）</li>
+                    <li>读取帧头获取消息体长度</li>
+                    <li>检查是否有完整的消息体</li>
+                    <li>提取完整帧并调用 <code>DecodeFrame()</code></li>
+                </ul>
+                <div class="code-block">
+// rpc_server.cpp:77-92
+while (buf->readableBytes() >= FrameHeader::kEncodedSize) {
+    // 窥视帧头获取消息体长度
+    uint32_t body_length = muduo::net::sockets::networkToHost32(
+        buf->peek() + 16);
+    uint32_t total_len = FrameHeader::kEncodedSize + body_length;
+    
+    if (buf->readableBytes() < total_len) {
+        break; // 半包，等待更多数据
+    }
+    
+    // 提取完整帧
+    std::string frame(buf->peek(), total_len);
+    buf->retrieve(total_len);
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">3</div>
+            <div class="step-content">
+                <div class="step-title">分派处理</div>
+                <p>根据消息类型分派到不同的处理器：</p>
+                <div class="code-block">
+// rpc_server.cpp:116-128
+void RpcServer::HandleDecodedFrame(
+    const muduo::TcpConnectionPtr& conn,
+    DecodedFrame& frame)
+{
+    switch (frame.type) {
+        case MessageType::kRequest:
+            HandleRequest(conn, frame.request);
+            break;
+        case MessageType::kHeartbeat:
+            // 立即发送心跳响应
+            break;
+    }
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">4</div>
+            <div class="step-content">
+                <div class="step-title">工作线程池执行</div>
+                <p>将业务逻辑提交到工作线程池执行，避免阻塞IO线程：</p>
+                <div class="code-block">
+// rpc_server.cpp:131-158
+void RpcServer::HandleRequest(
+    const muduo::TcpConnectionPtr& conn,
+    const RpcRequest& request)
+{
+    worker_pool_.Submit([this, conn, request]() {
+        // 构建响应
+        RpcResponse response;
+        response.request_id = request.request_id;
+        
+        // 查找处理器
+        std::string key = MakeHandlerKey(request.service, request.method);
+        auto it = handlers_.find(key);
+        
+        if (it == handlers_.end()) {
+            response.status_code = -1;
+            response.error_message = "handler not found";
+        } else {
+            // 执行处理器
+            std::string error;
+            bool ok = it->second(request, response, &error);
+            if (!ok) {
+                response.status_code = -2;
+                response.error_message = error;
+            }
+        }
+        
+        // 编码响应并发送
+        std::string frame;
+        EncodeResponse(response, options_, frame, &error);
+        conn->getLoop()->runInLoop([conn, frame]() {
+            conn->send(frame);
+        });
+    });
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">5</div>
+            <div class="step-content">
+                <div class="step-title">发送响应</div>
+                <p>在工作线程中编码响应，然后通过 <code>runInLoop()</code> 将发送操作编组回IO线程执行，确保线程安全：</p>
+                <div class="code-block">
+// rpc_server.cpp:156
+conn->getLoop()->runInLoop([conn, frame]() {
+    conn->send(frame);
+});
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>5. 响应接收流程</h2>
+        
+        <div class="step">
+            <div class="step-number">1</div>
+            <div class="step-content">
+                <div class="step-title">客户端接收响应</div>
+                <p>客户端在 <code>OnMessage()</code> 回调中接收响应数据：</p>
+                <div class="code-block">
+// rpc_client.cpp:177-198
+void RpcClient::OnMessage(
+    const muduo::TcpConnectionPtr& conn,
+    muduo::Buffer* buf,
+    muduo::Timestamp)
+{
+    // 帧提取循环（与服务器相同）
+    while (buf->readableBytes() >= FrameHeader::kEncodedSize) {
+        // ... 提取完整帧
+    }
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">2</div>
+            <div class="step-content">
+                <div class="step-title">处理响应帧</div>
+                <p>解码帧并处理响应：</p>
+                <div class="code-block">
+// rpc_client.cpp:202-214
+void RpcClient::HandleFrame(
+    const muduo::TcpConnectionPtr& conn,
+    const std::string& frame)
+{
+    DecodedFrame decoded;
+    if (!DecodeFrame(frame, decoded, &error)) {
+        // 解码失败，静默丢弃
+        return;
+    }
+    
+    if (decoded.type != MessageType::kResponse) {
+        return; // 只处理响应
+    }
+    
+    Fulfill(decoded.request, decoded.response);
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">3</div>
+            <div class="step-content">
+                <div class="step-title">唤醒等待线程</div>
+                <p>通过 <code>Fulfill()</code> 方法将响应传递给等待的调用线程：</p>
+                <div class="code-block">
+// rpc_client.cpp:217-228
+void RpcClient::Fulfill(
+    const RpcRequest& request,
+    const RpcResponse& response)
+{
+    auto it = pending_.find(request.request_id);
+    if (it != pending_.end()) {
+        it->second.ok = (response.status_code == 0);
+        it->second.response = response;
+        it->second.error_message = response.error_message;
+        it->second.ready = true;
+        cv_.notify_all(); // 唤醒阻塞的线程
+    }
+}
+                </div>
+            </div>
+        </div>
+        
+        <div class="step">
+            <div class="step-number">4</div>
+            <div class="step-content">
+                <div class="step-title">返回结果给应用程序</div>
+                <p>阻塞的调用线程被唤醒，获取响应并返回给应用程序：</p>
+                <div class="code-block">
+// rpc_client.cpp:231-245
+bool RpcClient::WaitFor(
+    uint64_t request_id,
+    uint32_t timeout_ms,
+    RpcCallResult& result)
+{
+    std::unique_lock<std::mutex> lock(mu_);
+    bool ok = cv_.wait_for(lock, 
+        std::chrono::milliseconds(timeout_ms),
+        [&]() {
+            auto it = pending_.find(request_id);
+            return it != pending_.end() && it->second.ready;
+        });
+    
+    if (!ok) {
+        return false; // 超时
+    }
+    
+    auto it = pending_.find(request_id);
+    result.ok = it->second.ok;
+    result.response = std::move(it->second.response);
+    result.error_message = std::move(it->second.error_message);
+    pending_.erase(it);
+    return true;
+}
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>6. 错误处理机制</h2>
+        
+        <table>
+            <thead>
+                <tr>
+                    <th>错误类型</th>
+                    <th>处理位置</th>
+                    <th>错误信息</th>
+                    <th>处理方式</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>连接超时</td>
+                    <td>客户端 WaitConnected()</td>
+                    <td>"connection not ready"</td>
+                    <td>返回失败结果</td>
+                </tr>
+                <tr>
+                    <td>帧解码失败</td>
+                    <td>服务器 OnMessage()</td>
+                    <td>结构化错误响应</td>
+                    <td>发送错误响应并关闭连接</td>
+                </tr>
+                <tr>
+                    <td>处理器未找到</td>
+                    <td>服务器 HandleRequest()</td>
+                    <td>"handler not found"</td>
+                    <td>返回状态码 -1</td>
+                </tr>
+                <tr>
+                    <td>处理器执行失败</td>
+                    <td>服务器 HandleRequest()</td>
+                    <td>处理器返回的错误信息</td>
+                    <td>返回状态码 -2</td>
+                </tr>
+                <tr>
+                    <td>RPC调用超时</td>
+                    <td>客户端 WaitFor()</td>
+                    <td>"rpc call timeout"</td>
+                    <td>返回失败结果</td>
+                </tr>
+                <tr>
+                    <td>CRC32校验和不匹配</td>
+                    <td>编解码器</td>
+                    <td>"checksum mismatch"</td>
+                    <td>返回解码错误</td>
+                </tr>
+                <tr>
+                    <td>魔数不匹配</td>
+                    <td>编解码器</td>
+                    <td>"magic mismatch"</td>
+                    <td>返回解码错误</td>
+                </tr>
+                <tr>
+                    <td>加密失败</td>
+                    <td>编解码器/加密器</td>
+                    <td>"aes-gcm decrypt failed"</td>
+                    <td>返回解密错误</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    
+    <div class="container">
+        <h2>7. 线程模型</h2>
+        
+        <div class="mermaid">
+graph TB
+    subgraph "客户端线程"
+        A[应用程序线程] --> B[调用线程<br/>阻塞在WaitFor]
+        C[EventLoopThread<br/>运行muduo事件循环]
+    end
+    
+    subgraph "服务端线程"
+        D[IO线程组<br/>处理网络读写]
+        E[工作线程池<br/>执行业务逻辑]
+        F[Etcd线程<br/>服务注册和发现]
+    end
+    
+    B -->|发送请求| G[TCP连接]
+    C -->|发送/接收| G
+    G -->|接收请求| D
+    D -->|提交任务| E
+    E -->|返回响应| D
+    G -->|接收响应| C
+    C -->|唤醒| B
+    
+    style A fill:#e1f5fe
+    style B fill:#e1f5fe
+    style C fill:#e1f5fe
+    style D fill:#f3e5f5
+    style E fill:#f3e5f5
+    style F fill:#fff9c4
+        </div>
+        
+        <div class="explanation">
+            <p><strong>线程职责：</strong></p>
+            <ul>
+                <li><strong>应用程序线程</strong>：发起RPC调用的线程</li>
+                <li><strong>调用线程</strong>：在 <code>WaitFor()</code> 中阻塞等待响应</li>
+                <li><strong>EventLoopThread</strong>：运行muduo事件循环，处理网络连接、发送和接收</li>
+                <li><strong>IO线程组</strong>：处理网络读写操作（多线程）</li>
+                <li><strong>工作线程池</strong>：执行业务处理器逻辑</li>
+                <li><strong>Etcd线程</strong>：处理服务注册和发现</li>
+            </ul>
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>8. 关键数据结构</h2>
+        
+        <table>
+            <thead>
+                <tr>
+                    <th>数据结构</th>
+                    <th>文件位置</th>
+                    <th>用途</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>FrameHeader</td>
+                    <td>protocol.h:35-50</td>
+                    <td>28字节帧头，包含所有元数据</td>
+                </tr>
+                <tr>
+                    <td>RpcRequest</td>
+                    <td>protocol.h:53-63</td>
+                    <td>请求负载结构</td>
+                </tr>
+                <tr>
+                    <td>RpcResponse</td>
+                    <td>protocol.h:66-74</td>
+                    <td>响应负载结构</td>
+                </tr>
+                <tr>
+                    <td>DecodedFrame</td>
+                    <td>codec.h:17-21</td>
+                    <td>解码后的帧结果</td>
+                </tr>
+                <tr>
+                    <td>CodecOptions</td>
+                    <td>codec.h:10-15</td>
+                    <td>编解码配置选项</td>
+                </tr>
+                <tr>
+                    <td>RpcCallResult</td>
+                    <td>rpc_client.h:23-27</td>
+                    <td>调用结果结构</td>
+                </tr>
+                <tr>
+                    <td>PendingCall</td>
+                    <td>rpc_client.h:87-90</td>
+                    <td>待处理调用结构</td>
+                </tr>
+                <tr>
+                    <td>RpcHandler</td>
+                    <td>rpc_server.h:22</td>
+                    <td>处理器函数签名</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    
+    <div class="container">
+        <h2>9. 心跳机制</h2>
+        
+        <div class="mermaid">
+sequenceDiagram
+    participant C as 客户端
+    participant S as 服务端
+    
+    Note over C: 每15秒发送心跳
+    C->>S: 心跳请求<br/>(request_id, body_length=0)
+    S->>C: 心跳响应<br/>(相同request_id)
+    
+    Note over C,S: 保持连接活跃
+        </div>
+        
+        <div class="explanation">
+            <p><strong>心跳机制说明：</strong></p>
+            <ul>
+                <li><strong>客户端</strong>：每15秒发送心跳请求</li>
+                <li><strong>服务端</strong>：收到心跳请求后立即返回相同request_id的响应</li>
+                <li><strong>目的</strong>：保持TCP连接活跃，检测连接状态</li>
+                <li><strong>实现</strong>：心跳帧只有帧头，消息体长度为0</li>
+            </ul>
+        </div>
+    </div>
+    
+    <div class="container">
+        <h2>10. 完整调用示例</h2>
+        
+        <div class="mermaid">
+sequenceDiagram
+    participant App as 应用程序
+    participant Client as RpcClient
+    participant Network as TCP网络
+    participant Server as RpcServer
+    participant Worker as 工作线程
+    participant Handler as 处理器
+    
+    App->>Client: CallTyped&lt;EchoRequest, EchoResponse&gt;()
+    Client->>Client: WaitConnected()
+    Client->>Client: 生成request_id
+    Client->>Client: EncodeRequest()
+    Note over Client: 序列化 -> 压缩 -> 加密 -> CRC32
+    Client->>Network: conn_->send(frame)
+    
+    Network->>Server: TCP数据到达
+    Server->>Server: OnMessage() 提取帧
+    Server->>Server: DecodeFrame()
+    Note over Server: 解密 -> 解压 -> 解析
+    Server->>Server: HandleDecodedFrame()
+    Server->>Worker: worker_pool_.Submit()
+    
+    Worker->>Handler: 执行处理器
+    Handler->>Worker: 返回结果
+    Worker->>Worker: EncodeResponse()
+    Note over Worker: 序列化 -> 压缩 -> 加密 -> CRC32
+    Worker->>Server: runInLoop(conn->send)
+    Server->>Network: 发送响应帧
+    
+    Network->>Client: 响应到达
+    Client->>Client: OnMessage() 提取帧
+    Client->>Client: DecodeFrame()
+    Client->>Client: Fulfill()
+    Note over Client: 设置ready=true, notify_all
+    
+    Client->>Client: WaitFor() 返回
+    Client->>Client: DeserializeMessage()
+    Client->>App: 返回RpcCallResult
+        </div>
+        
+        <div class="note">
+            <strong>注意：</strong>这个序列图展示了完整的RPC调用流程，包括线程切换和异步操作。客户端在发送请求后阻塞等待响应，服务端在工作线程中处理业务逻辑，然后将响应编组回IO线程发送。
+        </div>
+    </div>
+    
+    <div class="footer">
+        <p>Spark-RPC 数据流图 | 生成时间：2026年6月23日</p>
+        <p>基于 spark-rpc-cpp 项目源代码分析</p>
+    </div>
+    
+    <script>
+        mermaid.initialize({
+            startOnLoad: true,
+            theme: 'default',
+            securityLevel: 'loose',
+            flowchart: {
+                useMaxWidth: true,
+                htmlLabels: true,
+                curve: 'basis'
+            },
+            sequence: {
+                useMaxWidth: true,
+                actorMargin: 50,
+                mirrorActors: false,
+                bottomMarginAdj: 1,
+                showSequenceNumbers: true
+            }
+        });
+    </script>
+</body>
+</html>

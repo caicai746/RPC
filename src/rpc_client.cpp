@@ -235,10 +235,11 @@ bool RpcClient::WaitFor(uint64_t request_id, int timeout_ms, RpcCallResult& resu
         return false;
     }
     bool ok = cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]() { return it->second.ready; });
-    if (!ok) {
+    if (!ok) {              //超时处理
         pending_.erase(it);
         return false;
     }
+    //成功时把结果取走，
     result = std::move(it->second.result);
     pending_.erase(it);
     return true;
